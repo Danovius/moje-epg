@@ -5,9 +5,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 # Wklej tutaj swój link .xml.gz z PolishTeam EPG (lub pltv.gz z epg.ovh)
-EPG_URL = os.environ.get("EPG_URL", "TUTAJ_WKLEJ_SWOJ_LINK_XML_GZ")
+EPG_URL = os.environ.get("EPG_URL", "https://epg.pvh/pltv.gz")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
-https://epg.pvh/pltv.gz
+
 
 def parse_episode_info(desc_text):
   if not desc_text:
