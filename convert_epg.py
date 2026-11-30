@@ -4,12 +4,29 @@ import re
 import urllib.request
 import xml.etree.ElementTree as ET
 
-# Wklej tutaj swój link .xml.gz z PolishTeam EPG (lub pltv.gz z epg.ovh)
-EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
+EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
+ROMAN_MAP = {
+    "I": 1,
+    "II": 2,
+    "III": 3,
+    "IV": 4,
+    "V": 5,
+    "VI": 6,
+    "VII": 7,
+    "VIII": 8,
+    "IX": 9,
+    "X": 10,
+    "XI": 11,
+    "XII": 12,
+    "XIII": 13,
+    "XIV": 14,
+    "XV": 15,
+}
 
-def parse_episode_info(desc_text):
+
+def parse_episode_info(desc_text, title_text=""):
   if not desc_text:
     return None, None, None
 
@@ -17,24 +34,32 @@ def parse_episode_info(desc_text):
   episode = None
   subtitle = None
 
-  # Szukanie sezonu (np. Sezon 2, S02, S2, Seria 2)
+  # 1. Szukanie sezonu (cyfry arabskie: Sezon 2, S02, Seria 2)
   s_match = re.search(
       r"(?:Sezon|Seria|S)\s*0*(\d+)", desc_text, re.IGNORECASE
   )
   if s_match:
     season = int(s_match.group(1))
+  else:
+    # Szukanie sezonu (cyfry rzymskie: Sezon II, Seria IV)
+    r_match = re.search(
+        r"(?:Sezon|Seria)\s+(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV)\b",
+        desc_text,
+        re.IGNORECASE,
+    )
+    if r_match:
+      season = ROMAN_MAP.get(r_match.group(1).upper())
 
-  # Szukanie odcinka (np. Odc. 5, Odcinek 5, E05, Ep. 5, odc. 5/12)
+  # 2. Szukanie odcinka (np. odc. 5, odc. 5/12, Odcinek 5, E05)
   e_match = re.search(
       r"(?:Odcinek|Odc\.?|Ep\.?|E)\s*0*(\d+)", desc_text, re.IGNORECASE
   )
   if e_match:
     episode = int(e_match.group(1))
 
-  # Próba wyciągnięcia tytułu odcinka po dwukropku lub myślniku na początku opisu
-  # np. "Odc. 5: Powrót do domu. Opis fabuły..."
+  # 3. Wyciąganie tytułu odcinka (formaty epg.ovh: po dwukropku, myślniku lub nawiasie)
   sub_match = re.search(
-      r"(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[:\-–]\s*([^\.\n]+)",
+      r"(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n\(]+)",
       desc_text,
       re.IGNORECASE,
   )
@@ -47,15 +72,12 @@ def parse_episode_info(desc_text):
 
 
 def main():
-  print("Pobieranie EPG...")
+  print("Pobieranie EPG z epg.ovh/pltv.gz...")
   req = urllib.request.Request(EPG_URL, headers={"User-Agent": "Mozilla/5.0"})
   with urllib.request.urlopen(req) as response:
     raw_data = response.read()
 
-  if EPG_URL.endswith(".gz"):
-    xml_data = gzip.decompress(raw_data)
-  else:
-    xml_data = raw_data
+  xml_data = gzip.decompress(raw_data) if EPG_URL.endswith(".gz") else raw_data
 
   print("Przetwarzanie XML...")
   root = ET.fromstring(xml_data)
@@ -63,30 +85,37 @@ def main():
 
   for programme in root.findall("programme"):
     desc_el = programme.find("desc")
+    title_el = programme.find("title")
     desc_text = desc_el.text if desc_el is not None else ""
+    title_text = title_el.text if title_el is not None else ""
 
-    season, episode, subtitle = parse_episode_info(desc_text)
+    season, episode, subtitle = parse_episode_info(desc_text, title_text)
 
-    # Dodaj <sub-title>, jeśli nie istnieje, a znaleziono tytuł odcinka
-    if subtitle and programme.find("sub-title") is None:
+    # Dodaj lub nadpisz <sub-title> (tytuł odcinka)
+    if subtitle:
+      old_sub = programme.find("sub-title")
+      if old_sub is not None:
+        programme.remove(old_sub)
       sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
       sub_el.text = subtitle
 
-    # Dodaj <episode-num system="xmltv_ns">, jeśli znaleziono numer odcinka
+    # Jeśli znaleziono numer odcinka, wyczyść stare tagi i wstaw standard dla Sparkle TV
     if episode is not None:
-      # Usuń istniejące niepełne tagi, jeśli trzeba, lub dodaj standard xmltv_ns
-      has_xmltv_ns = any(
-          el.attrib.get("system") == "xmltv_ns"
-          for el in programme.findall("episode-num")
-      )
-      if not has_xmltv_ns:
-        s_val = (season - 1) if (season and season > 0) else 0
-        e_val = (episode - 1) if episode > 0 else 0
-        ep_el = ET.SubElement(
-            programme, "episode-num", {"system": "xmltv_ns"}
-        )
-        ep_el.text = f"{s_val}.{e_val}."
-        updated_count += 1
+      for old_ep in programme.findall("episode-num"):
+        programme.remove(old_ep)
+
+      s_num = season if (season and season > 0) else 1
+      e_num = episode if episode > 0 else 1
+
+      # Format xmltv_ns (indeksowany od 0)
+      ep_ns = ET.SubElement(programme, "episode-num", {"system": "xmltv_ns"})
+      ep_ns.text = f"{s_num - 1}.{e_num - 1}."
+
+      # Format onscreen (S01E05 - wymagany do nazw plików DVR w Sparkle TV)
+      ep_on = ET.SubElement(programme, "episode-num", {"system": "onscreen"})
+      ep_on.text = f"S{s_num:02d}E{e_num:02d}"
+
+      updated_count += 1
 
   print(f"Zaktualizowano metadane dla {updated_count} audycji.")
   xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -97,4 +126,3 @@ def main():
 
 if __name__ == "__main__":
   main()
-
