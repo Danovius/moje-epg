@@ -4,7 +4,7 @@ import re
 import urllib.request
 from lxml import etree as ET
 
-EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
+EPG_URL = os.environ.get("EPG_URL", "TUTAJ_WKLEJ_LINK_Z_POLISHTEAM")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
 ROMAN_MAP = {
@@ -110,14 +110,17 @@ def main():
       ep_on = ET.SubElement(programme, "episode-num", {"system": "onscreen"})
       ep_on.text = f"S{s_num:02d}E{e_num:02d}"
 
-      # Formatowanie głównego <title> dokładnie na wzór IPTVx:
-      # np. "Panna Scarlet i komisarz 4 ┊ 1 – Elizjum" lub "Tytuł 1 ┊ 5"
-      if "┊" not in base_title:
-        num_part = f"{season} ┊ {e_num}" if season else f"{e_num}"
+      # Kod 4-cyfrowy: 0203 dla Sezon 2 Odcinek 3 (lub 0015 gdy brak sezonu w opisie)
+      s_code = f"{season:02d}" if season else "00"
+      e_code = f"{e_num:02d}"
+      code_4 = f"{s_code}{e_code}"
+
+      # Format: "Tytuł serialu - 0203 - Tytuł odcinka" lub "Tytuł serialu - 0203"
+      if f" - {code_4}" not in base_title:
         if final_sub:
-          title_el.text = f"{base_title} {num_part} – {final_sub}"
+          title_el.text = f"{base_title} - {code_4} - {final_sub}"
         else:
-          title_el.text = f"{base_title} {num_part}"
+          title_el.text = f"{base_title} - {code_4}"
 
       updated_count += 1
 
