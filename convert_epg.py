@@ -1,4 +1,5 @@
 import gzip
+import lzma
 import os
 import re
 import urllib.request
@@ -26,13 +27,22 @@ ROMAN_MAP = {
 }
 
 
+def smart_decompress(raw_data):
+  if raw_data[:2] == b"\x1f\x8b":
+    print("Wykryto kompresję GZIP")
+    return gzip.decompress(raw_data)
+  elif raw_data[:6] == b"\xfd7zXZ\x00":
+    print("Wykryto kompresję XZ/LZMA")
+    return lzma.decompress(raw_data)
+  else:
+    print("Plik nieskompresowany lub inny format")
+    return raw_data
+
+
 def sanitize_xml(xml_bytes):
   text = xml_bytes.decode("utf-8", errors="ignore")
-  # Usuń deklarację <?xml ...?> z początku, żeby lxml nie mieszał kodowań
   text = re.sub(r"<\?xml[^>]+\?>", "", text, count=1)
-  # Usuń niedozwolone w XML znaki sterujące
   text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
-  # Napraw samotne znaki '&'
   text = re.sub(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)", "&amp;", text)
   return text.encode("utf-8")
 
@@ -72,41 +82,7 @@ def parse_episode_info(desc_text):
   )
   if sub_match:
     candidate = sub_match.group(1).strip()
-    if 2 < len(candidate) < 80:
-      subtitle = candidate
-
-  return season, episode, subtitle
-
-
-def main():
-  print("Pobieranie EPG z epg.ovh/pltv.gz...")
-  req = urllib.request.Request(EPG_URL, headers={"User-Agent": "Mozilla/5.0"})
-  with urllib.request.urlopen(req, timeout=60) as response:
-    raw_data = response.read()
-
-  xml_data = gzip.decompress(raw_data) if EPG_URL.endswith(".gz") else raw_data
-  xml_data = sanitize_xml(xml_data)
-
-  print("Przetwarzanie XML...")
-  parser = ET.XMLParser(recover=True, huge_tree=True)
-  root = ET.fromstring(xml_data, parser=parser)
-
-  channels_count = len(root.findall("channel"))
-  programmes = root.findall("programme")
-  print(f"Wczytano kanałów: {channels_count}, audycji: {len(programmes)}")
-
-  updated_count = 0
-
-  for programme in programmes:
-    desc_el = programme.find("desc")
-    desc_text = desc_el.text if desc_el is not None else ""
-    season, episode, subtitle = parse_episode_info(desc_text)
-
-    if episode is not None:
-      for old_ep in programme.findall("episode-num"):
-        programme.remove(old_ep)
-
-      s_num = season if (season and season > 0) else 1
+    if 2  0) else 1
       e_num = episode if episode > 0 else 1
       ep_code = f"S{s_num:02d}E{e_num:02d}"
 
