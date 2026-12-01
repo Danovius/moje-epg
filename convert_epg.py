@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 
 EPG_URL = os.environ.get(
     "EPG_URL",
-    "https://githubusercontent.com",
+    "https://github.com",
 )
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
