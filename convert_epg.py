@@ -2,7 +2,7 @@ import gzip
 import os
 import re
 import urllib.request
-import xml.etree.ElementTree as ET
+from lxml import etree as ET
 
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
@@ -27,10 +27,12 @@ ROMAN_MAP = {
 
 
 def sanitize_xml(xml_bytes):
-  text = xml_bytes.decode("utf-8", errors="replace")
+  text = xml_bytes.decode("utf-8", errors="ignore")
+  # Usuń deklarację <?xml ...?> z początku, żeby lxml nie mieszał kodowań
+  text = re.sub(r"<\?xml[^>]+\?>", "", text, count=1)
   # Usuń niedozwolone w XML znaki sterujące
   text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
-  # Napraw samotne znaki '&', które nie są poprawną encją XML
+  # Napraw samotne znaki '&'
   text = re.sub(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)", "&amp;", text)
   return text.encode("utf-8")
 
@@ -86,7 +88,9 @@ def main():
   xml_data = sanitize_xml(xml_data)
 
   print("Przetwarzanie XML...")
-  root = ET.fromstring(xml_data)
+  parser = ET.XMLParser(recover=True, huge_tree=True)
+  root = ET.fromstring(xml_data, parser=parser)
+
   channels_count = len(root.findall("channel"))
   programmes = root.findall("programme")
   print(f"Wczytano kanałów: {channels_count}, audycji: {len(programmes)}")
