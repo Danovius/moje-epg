@@ -82,8 +82,53 @@ def parse_episode_info(desc_text):
   )
   if sub_match:
     candidate = sub_match.group(1).strip()
-    if 2  0) else 1
-      e_num = episode if episode > 0 else 1
+    if len(candidate) in range(3, 80):
+      subtitle = candidate
+
+  return season, episode, subtitle
+
+
+def main():
+  print("Pobieranie EPG...")
+  req = urllib.request.Request(
+      EPG_URL,
+      headers={
+          "User-Agent": "VLC/3.0.18 LibVLC/3.0.18",
+          "Accept-Encoding": "identity",
+      },
+  )
+  with urllib.request.urlopen(req, timeout=60) as response:
+    raw_data = response.read()
+
+  print(f"Pobrano {len(raw_data) / (1024*1024):.2f} MB")
+  xml_data = smart_decompress(raw_data)
+  print(f"Rozmiar po rozpakowaniu: {len(xml_data) / (1024*1024):.2f} MB")
+  print("Początek pliku:", xml_data[:200].decode("utf-8", errors="replace"))
+
+  xml_data = sanitize_xml(xml_data)
+  parser = ET.XMLParser(recover=True, huge_tree=True)
+  root = ET.fromstring(xml_data, parser=parser)
+
+  channels_count = len(root.findall("channel"))
+  programmes = root.findall("programme")
+  print(f"Wczytano kanałów: {channels_count}, audycji: {len(programmes)}")
+
+  if not programmes:
+    raise RuntimeError("Brak audycji w pobranym pliku!")
+
+  updated_count = 0
+
+  for programme in programmes:
+    desc_el = programme.find("desc")
+    desc_text = desc_el.text if desc_el is not None else ""
+    season, episode, subtitle = parse_episode_info(desc_text)
+
+    if episode is not None:
+      for old_ep in programme.findall("episode-num"):
+        programme.remove(old_ep)
+
+      s_num = max(1, season) if season else 1
+      e_num = max(1, episode)
       ep_code = f"S{s_num:02d}E{e_num:02d}"
 
       ep_ns = ET.SubElement(programme, "episode-num", {"system": "xmltv_ns"})
