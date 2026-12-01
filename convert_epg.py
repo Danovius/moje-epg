@@ -75,7 +75,7 @@ def main():
 
   xml_data = gzip.decompress(raw_data) if EPG_URL.endswith(".gz") else raw_data
 
-  print("Przetwarzanie XML (tryb naprawczy lxml)...")
+  print("Przetwarzanie XML...")
   parser = ET.XMLParser(recover=True, encoding="utf-8")
   root = ET.fromstring(xml_data, parser=parser)
   updated_count = 0
@@ -93,14 +93,12 @@ def main():
       e_num = episode if episode > 0 else 1
       ep_code = f"S{s_num:02d}E{e_num:02d}"
 
-      # 1. Tagi episode-num dla nagrywania serii (nowe odcinki / brak powtórek)
       ep_ns = ET.SubElement(programme, "episode-num", {"system": "xmltv_ns"})
       ep_ns.text = f"{s_num - 1}.{e_num - 1}."
 
       ep_on = ET.SubElement(programme, "episode-num", {"system": "onscreen"})
       ep_on.text = ep_code
 
-      # 2. Wstawienie SxxExx do <sub-title>, aby wymusić numer w nazwie pliku DVR
       old_sub = programme.find("sub-title")
       existing_sub = (
           old_sub.text.strip() if (old_sub is not None and old_sub.text) else ""
