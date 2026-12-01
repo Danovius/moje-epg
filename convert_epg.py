@@ -2,7 +2,7 @@ import gzip
 import os
 import re
 import urllib.request
-from lxml import etree as ET
+import xml.etree.ElementTree as ET
 
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
@@ -24,6 +24,15 @@ ROMAN_MAP = {
     "XIV": 14,
     "XV": 15,
 }
+
+
+def sanitize_xml(xml_bytes):
+  text = xml_bytes.decode("utf-8", errors="replace")
+  # Usuń niedozwolone w XML znaki sterujące
+  text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+  # Napraw samotne znaki '&', które nie są poprawną encją XML
+  text = re.sub(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)", "&amp;", text)
+  return text.encode("utf-8")
 
 
 def parse_episode_info(desc_text):
@@ -74,13 +83,17 @@ def main():
     raw_data = response.read()
 
   xml_data = gzip.decompress(raw_data) if EPG_URL.endswith(".gz") else raw_data
+  xml_data = sanitize_xml(xml_data)
 
   print("Przetwarzanie XML...")
-  parser = ET.XMLParser(recover=True, encoding="utf-8")
-  root = ET.fromstring(xml_data, parser=parser)
+  root = ET.fromstring(xml_data)
+  channels_count = len(root.findall("channel"))
+  programmes = root.findall("programme")
+  print(f"Wczytano kanałów: {channels_count}, audycji: {len(programmes)}")
+
   updated_count = 0
 
-  for programme in root.findall("programme"):
+  for programme in programmes:
     desc_el = programme.find("desc")
     desc_text = desc_el.text if desc_el is not None else ""
     season, episode, subtitle = parse_episode_info(desc_text)
