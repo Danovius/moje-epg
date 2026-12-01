@@ -20,6 +20,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Instalacja bibliotek
+        run: pip install lxml
+
       - name: Konwersja EPG
         run: python convert_epg.py
 
