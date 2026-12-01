@@ -1,11 +1,10 @@
 import gzip
-import lzma
 import os
 import re
 import urllib.request
 from lxml import etree as ET
 
-EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
+EPG_URL = os.environ.get("EPG_URL", "TUTAJ_WKLEJ_LINK_Z_POLISHTEAM")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
 ROMAN_MAP = {
@@ -25,26 +24,6 @@ ROMAN_MAP = {
     "XIV": 14,
     "XV": 15,
 }
-
-
-def smart_decompress(raw_data):
-  if raw_data[:2] == b"\x1f\x8b":
-    print("Wykryto kompresję GZIP")
-    return gzip.decompress(raw_data)
-  elif raw_data[:6] == b"\xfd7zXZ\x00":
-    print("Wykryto kompresję XZ/LZMA")
-    return lzma.decompress(raw_data)
-  else:
-    print("Plik nieskompresowany lub inny format")
-    return raw_data
-
-
-def sanitize_xml(xml_bytes):
-  text = xml_bytes.decode("utf-8", errors="ignore")
-  text = re.sub(r"<\?xml[^>]+\?>", "", text, count=1)
-  text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
-  text = re.sub(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)", "&amp;", text)
-  return text.encode("utf-8")
 
 
 def parse_episode_info(desc_text):
@@ -90,38 +69,32 @@ def parse_episode_info(desc_text):
 
 def main():
   print("Pobieranie EPG...")
-  req = urllib.request.Request(
-      EPG_URL,
-      headers={
-          "User-Agent": "VLC/3.0.18 LibVLC/3.0.18",
-          "Accept-Encoding": "identity",
-      },
-  )
+  req = urllib.request.Request(EPG_URL, headers={"User-Agent": "Mozilla/5.0"})
   with urllib.request.urlopen(req, timeout=60) as response:
     raw_data = response.read()
 
-  print(f"Pobrano {len(raw_data) / (1024*1024):.2f} MB")
-  xml_data = smart_decompress(raw_data)
-  print(f"Rozmiar po rozpakowaniu: {len(xml_data) / (1024*1024):.2f} MB")
-  print("Początek pliku:", xml_data[:200].decode("utf-8", errors="replace"))
-
-  xml_data = sanitize_xml(xml_data)
+  xml_data = gzip.decompress(raw_data) if EPG_URL.endswith(".gz") else raw_data
   parser = ET.XMLParser(recover=True, huge_tree=True)
   root = ET.fromstring(xml_data, parser=parser)
 
-  channels_count = len(root.findall("channel"))
-  programmes = root.findall("programme")
-  print(f"Wczytano kanałów: {channels_count}, audycji: {len(programmes)}")
-
-  if not programmes:
-    raise RuntimeError("Brak audycji w pobranym pliku!")
-
   updated_count = 0
 
-  for programme in programmes:
+  for programme in root.findall("programme"):
+    title_el = programme.find("title")
     desc_el = programme.find("desc")
+    old_sub = programme.find("sub-title")
+
+    if title_el is None or not title_el.text:
+      continue
+
+    base_title = title_el.text.strip()
     desc_text = desc_el.text if desc_el is not None else ""
+    existing_sub = (
+        old_sub.text.strip() if (old_sub is not None and old_sub.text) else ""
+    )
+
     season, episode, subtitle = parse_episode_info(desc_text)
+    final_sub = subtitle or existing_sub
 
     if episode is not None:
       for old_ep in programme.findall("episode-num"):
@@ -129,28 +102,22 @@ def main():
 
       s_num = max(1, season) if season else 1
       e_num = max(1, episode)
-      ep_code = f"S{s_num:02d}E{e_num:02d}"
 
+      # Tagi XMLTV dla przewodnika EPG i filtrów DVR
       ep_ns = ET.SubElement(programme, "episode-num", {"system": "xmltv_ns"})
-      ep_ns.text = f"{s_num - 1}.{e_num - 1}."
+      ep_ns.text = f"{s_num - 1}.{e_num - 1}.0/1"
 
       ep_on = ET.SubElement(programme, "episode-num", {"system": "onscreen"})
-      ep_on.text = ep_code
+      ep_on.text = f"S{s_num:02d}E{e_num:02d}"
 
-      old_sub = programme.find("sub-title")
-      existing_sub = (
-          old_sub.text.strip() if (old_sub is not None and old_sub.text) else ""
-      )
-      final_sub = subtitle or existing_sub
-
-      if old_sub is not None:
-        programme.remove(old_sub)
-
-      sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
-      if final_sub and not final_sub.upper().startswith(ep_code):
-        sub_el.text = f"{ep_code} - {final_sub}"
-      else:
-        sub_el.text = final_sub if final_sub else ep_code
+      # Formatowanie głównego <title> dokładnie na wzór IPTVx:
+      # np. "Panna Scarlet i komisarz 4 ┊ 1 – Elizjum" lub "Tytuł 1 ┊ 5"
+      if "┊" not in base_title:
+        num_part = f"{season} ┊ {e_num}" if season else f"{e_num}"
+        if final_sub:
+          title_el.text = f"{base_title} {num_part} – {final_sub}"
+        else:
+          title_el.text = f"{base_title} {num_part}"
 
       updated_count += 1
 
