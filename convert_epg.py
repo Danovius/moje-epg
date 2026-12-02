@@ -4,7 +4,7 @@ import re
 import urllib.request
 from lxml import etree as ET
 
-EPG_URL = os.environ.get("EPG_URL", "TUTAJ_WKLEJ_LINK_Z_POLISHTEAM")
+EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
 ROMAN_MAP = {
