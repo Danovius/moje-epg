@@ -109,6 +109,25 @@ def clean_existing_subtitle(text):
     return cleaned if cleaned else None
 
 
+def split_title_and_episode(title_text):
+    """
+    Jeśli w <title> jest sklejony tytuł serialu i odcinka (np. 'Detektyw Foyle: Lekcja'),
+    rozdziela je na ('Detektyw Foyle', 'Lekcja').
+    """
+    if not title_text:
+        return title_text, None
+
+    # Szukamy podziału po ': ' lub ' - ' (pomijamy sytuacje, gdy po dwukropku jest sam numer odcinka)
+    m = re.match(r"^([^:–\-]+?)\s*(?::|\s+[\-–])\s+(.+)$", title_text.strip())
+    if m:
+        series_name = m.group(1).strip()
+        ep_part = clean_existing_subtitle(m.group(2).strip())
+        if len(series_name) >= 2 and ep_part:
+            return series_name, ep_part
+
+    return title_text.strip(), None
+
+
 def main():
     print(f"Pobieranie EPG z {EPG_URL}...")
     req = urllib.request.Request(
@@ -127,15 +146,18 @@ def main():
     updated_count = 0
 
     for programme in root.findall("programme"):
+        title_el = programme.find("title")
         desc_el = programme.find("desc")
         desc_text = desc_el.text if desc_el is not None else ""
 
         on_season, on_episode = parse_from_onscreen(programme)
-        desc_season, desc_episode, subtitle = parse_episode_info(desc_text)
+        desc_season, desc_episode, desc_subtitle = parse_episode_info(desc_text)
 
         season = on_season if on_season is not None else desc_season
         episode = on_episode if on_episode is not None else desc_episode
 
+        # Ustalamy tytuł odcinka (kolejno: z istniejącego <sub-title>, z <title> po dwukropku, lub z opisu <desc>)
+        subtitle = desc_subtitle
         existing_sub_el = programme.find("sub-title")
         if existing_sub_el is not None and existing_sub_el.text:
             cleaned_sub = clean_existing_subtitle(existing_sub_el.text)
@@ -147,14 +169,22 @@ def main():
             e_num = episode if episode > 0 else 1
             ep_code = f"S{s_num:02d}E{e_num:02d}"
 
-            # Usuwamy wszystkie tagi <episode-num>, żeby Sparkle TV nie dublował ich z podtytułem
+            # Jeśli tytuł odcinka był sklejony wewnątrz <title>, wydzielamy go do <sub-title>
+            if title_el is not None and title_el.text:
+                clean_series, title_ep = split_title_and_episode(title_el.text)
+                if title_ep:
+                    title_el.text = clean_series
+                    if not subtitle:
+                        subtitle = title_ep
+
+            # Usuwamy <episode-num>, żeby Sparkle TV nie dublował numeracji w podtytule
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
 
             if existing_sub_el is not None:
                 programme.remove(existing_sub_el)
 
-            # Zostawiamy wyłącznie <sub-title> z S01E03 — Sparkle TV wyświetli go raz i użyje w nazwie pliku DVR
+            # Tworzymy <sub-title> w formacie: S01E03 - Tytuł odcinka (lub samo S01E03)
             sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
             if subtitle:
                 sub_el.text = f"{ep_code} - {subtitle}"
