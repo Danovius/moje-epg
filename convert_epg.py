@@ -40,7 +40,7 @@ def parse_episode_info(programme, desc_text):
     episode = None
     subtitle = None
 
-    # 1. Najpierw czytamy gotowy tag <episode-num system="onscreen"> z epg.ovh (np. S2E1)
+    # 1. Jeśli w pltv.gz jest tag <episode-num system="onscreen">, czytamy go jako pierwszy
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             m = re.search(
@@ -51,7 +51,7 @@ def parse_episode_info(programme, desc_text):
                 episode = int(m.group(2))
                 break
 
-    # 2. Jeśli brak onscreen, szukamy w opisie <desc> (ignorując słowo 'serial' i rok '2002')
+    # 2. Szukanie sezonu i odcinka w opisie <desc> z pltv.gz (granica słowa \b chroni przed 'serial' i '2002')
     if episode is None and desc_text:
         se_match = re.search(
             r"\bS0*(\d+)\s*E0*(\d+)\b", desc_text, re.IGNORECASE
@@ -82,7 +82,7 @@ def parse_episode_info(programme, desc_text):
             if e_match:
                 episode = int(e_match.group(1))
 
-    # 3. Wyciąganie tytułu odcinka z opisu (gdy nie ma go w <sub-title>)
+    # 3. Wyciąganie tytułu odcinka z opisu pltv.gz (po dwukropku lub myślniku)
     if desc_text:
         sub_match = re.search(
             r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
@@ -122,7 +122,6 @@ def main():
             programme, desc_text
         )
 
-        # Sprawdzamy, czy w pliku źródłowym (plar.xml) istnieje już <sub-title> z tytułem odcinka
         old_sub = programme.find("sub-title")
         existing_sub_text = (
             old_sub.text.strip()
@@ -138,7 +137,6 @@ def main():
             e_num = episode if episode > 0 else 1
             ep_code = f"S{s_num:02d}E{e_num:02d}"
 
-            # Zapisujemy oba tagi <episode-num> (zostawiamy jak w działającym skrypcie z PDF)
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
 
@@ -152,14 +150,11 @@ def main():
             )
             ep_on.text = ep_code
 
-            # Wstawiamy numer odcinka do <sub-title>, dzięki czemu Sparkle TV zapisze w nazwie pliku:
-            # Tytuł serialu - S02E01 - Tytuł odcinka (lub Tytuł serialu - S02E01)
             if old_sub is not None:
                 programme.remove(old_sub)
 
             sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
             if final_subtitle:
-                # Jeśli przypadkiem tytuł odcinka zaczynał się od S2E1, czyścimy dubel
                 clean_sub = re.sub(
                     r"^S\d+\s*E\d+\s*[:\-–]?\s*",
                     "",
