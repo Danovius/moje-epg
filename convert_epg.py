@@ -110,14 +110,9 @@ def clean_existing_subtitle(text):
 
 
 def split_title_and_episode(title_text):
-    """
-    Jeśli w <title> jest sklejony tytuł serialu i odcinka (np. 'Detektyw Foyle: Lekcja'),
-    rozdziela je na ('Detektyw Foyle', 'Lekcja').
-    """
     if not title_text:
         return title_text, None
 
-    # Szukamy podziału po ': ' lub ' - ' (pomijamy sytuacje, gdy po dwukropku jest sam numer odcinka)
     m = re.match(r"^([^:–\-]+?)\s*(?::|\s+[\-–])\s+(.+)$", title_text.strip())
     if m:
         series_name = m.group(1).strip()
@@ -156,7 +151,6 @@ def main():
         season = on_season if on_season is not None else desc_season
         episode = on_episode if on_episode is not None else desc_episode
 
-        # Ustalamy tytuł odcinka (kolejno: z istniejącego <sub-title>, z <title> po dwukropku, lub z opisu <desc>)
         subtitle = desc_subtitle
         existing_sub_el = programme.find("sub-title")
         if existing_sub_el is not None and existing_sub_el.text:
@@ -169,7 +163,7 @@ def main():
             e_num = episode if episode > 0 else 1
             ep_code = f"S{s_num:02d}E{e_num:02d}"
 
-            # Jeśli tytuł odcinka był sklejony wewnątrz <title>, wydzielamy go do <sub-title>
+            # Rozdzielamy tytuł serialu i tytuł odcinka, jeśli były sklejone w <title>
             if title_el is not None and title_el.text:
                 clean_series, title_ep = split_title_and_episode(title_el.text)
                 if title_ep:
@@ -177,14 +171,19 @@ def main():
                     if not subtitle:
                         subtitle = title_ep
 
-            # Usuwamy <episode-num>, żeby Sparkle TV nie dublował numeracji w podtytule
+            # Zostawiamy tag <episode-num system="xmltv_ns">, aby Sparkle TV rozpoznawał serial i tworzył pełne nazwy plików DVR
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
 
+            ep_ns = ET.SubElement(
+                programme, "episode-num", {"system": "xmltv_ns"}
+            )
+            ep_ns.text = f"{s_num - 1}.{e_num - 1}."
+
+            # W <sub-title> umieszczamy: S01E03 - Tytuł odcinka (lub samo S01E03)
             if existing_sub_el is not None:
                 programme.remove(existing_sub_el)
 
-            # Tworzymy <sub-title> w formacie: S01E03 - Tytuł odcinka (lub samo S01E03)
             sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
             if subtitle:
                 sub_el.text = f"{ep_code} - {subtitle}"
