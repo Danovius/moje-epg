@@ -35,92 +35,66 @@ def sanitize_xml(xml_bytes):
     return text.encode("utf-8")
 
 
-def parse_from_onscreen(programme):
+def parse_episode_info(programme, desc_text):
+    season = None
+    episode = None
+    subtitle = None
+
+    # 1. NAJPIERW sprawdzamy gotowy tag <episode-num system="onscreen"> z epg.ovh (np. S2E1)
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             m = re.search(
                 r"\bS0*(\d+)\s*E0*(\d+)\b", ep.text.strip(), re.IGNORECASE
             )
             if m:
-                return int(m.group(1)), int(m.group(2))
-            m_e = re.search(r"\bE0*(\d+)\b", ep.text.strip(), re.IGNORECASE)
-            if m_e:
-                return 1, int(m_e.group(1))
-    return None, None
+                season = int(m.group(1))
+                episode = int(m.group(2))
+                break
 
-
-def parse_episode_info(desc_text):
-    if not desc_text:
-        return None, None, None
-
-    season = None
-    episode = None
-    subtitle = None
-
-    se_match = re.search(r"\bS0*(\d+)\s*E0*(\d+)\b", desc_text, re.IGNORECASE)
-    if se_match:
-        season = int(se_match.group(1))
-        episode = int(se_match.group(2))
-    else:
-        s_match = re.search(
-            r"\b(?:Sezon|Seria)\s*0*(\d+)\b", desc_text, re.IGNORECASE
+    # 2. Jeśli w XML nie było tagu onscreen, szukamy w opisie <desc> (z granicą słowa \b, żeby nie łapać 'serial' i '2002')
+    if episode is None and desc_text:
+        se_match = re.search(
+            r"\bS0*(\d+)\s*E0*(\d+)\b", desc_text, re.IGNORECASE
         )
-        if s_match:
-            season = int(s_match.group(1))
+        if se_match:
+            season = int(se_match.group(1))
+            episode = int(se_match.group(2))
         else:
-            r_match = re.search(
-                r"\b(?:Sezon|Seria)\s+(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV)\b",
+            s_match = re.search(
+                r"\b(?:Sezon|Seria)\s*0*(\d+)\b", desc_text, re.IGNORECASE
+            )
+            if s_match:
+                season = int(s_match.group(1))
+            else:
+                r_match = re.search(
+                    r"\b(?:Sezon|Seria)\s+(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV)\b",
+                    desc_text,
+                    re.IGNORECASE,
+                )
+                if r_match:
+                    season = ROMAN_MAP.get(r_match.group(1).upper())
+
+            e_match = re.search(
+                r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*0*(\d+)\b",
                 desc_text,
                 re.IGNORECASE,
             )
-            if r_match:
-                season = ROMAN_MAP.get(r_match.group(1).upper())
+            if e_match:
+                episode = int(e_match.group(1))
 
-        e_match = re.search(
-            r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*0*(\d+)\b",
+    # 3. Wyciąganie tytułu odcinka z opisu (dokładnie jak w skrypcie z PDF-a)
+    if desc_text:
+        sub_match = re.search(
+            r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
             desc_text,
             re.IGNORECASE,
         )
-        if e_match:
-            episode = int(e_match.group(1))
-
-    sub_match = re.search(
-        r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
-        desc_text,
-        re.IGNORECASE,
-    )
-    if sub_match:
-        candidate = sub_match.group(1).strip()
-        if 2 < len(candidate) < 80:
-            subtitle = candidate
+        if sub_match:
+            candidate = sub_match.group(1).strip()
+            if 2 < len(candidate) < 80:
+                subtitle = candidate
 
     return season, episode, subtitle
-
-
-def clean_existing_subtitle(text):
-    if not text:
-        return None
-    cleaned = re.sub(
-        r"^(?:S\d+\s*E\d+|Odcinek\s*\d+|Odc\.?\s*\d+|Ep\.?\s*\d+|E\d+)(?:/\d+)?\s*[:\-–]?\s*",
-        "",
-        text.strip(),
-        flags=re.IGNORECASE,
-    ).strip()
-    return cleaned if cleaned else None
-
-
-def split_title_and_episode(title_text):
-    if not title_text:
-        return title_text, None
-
-    m = re.match(r"^([^:–\-]+?)\s*(?::|\s+[\-–])\s+(.+)$", title_text.strip())
-    if m:
-        series_name = m.group(1).strip()
-        ep_part = clean_existing_subtitle(m.group(2).strip())
-        if len(series_name) >= 2 and ep_part:
-            return series_name, ep_part
-
-    return title_text.strip(), None
 
 
 def main():
@@ -141,54 +115,34 @@ def main():
     updated_count = 0
 
     for programme in root.findall("programme"):
-        title_el = programme.find("title")
         desc_el = programme.find("desc")
         desc_text = desc_el.text if desc_el is not None else ""
 
-        on_season, on_episode = parse_from_onscreen(programme)
-        desc_season, desc_episode, desc_subtitle = parse_episode_info(desc_text)
+        season, episode, subtitle = parse_episode_info(programme, desc_text)
 
-        season = on_season if on_season is not None else desc_season
-        episode = on_episode if on_episode is not None else desc_episode
-
-        subtitle = desc_subtitle
-        existing_sub_el = programme.find("sub-title")
-        if existing_sub_el is not None and existing_sub_el.text:
-            cleaned_sub = clean_existing_subtitle(existing_sub_el.text)
-            if cleaned_sub:
-                subtitle = cleaned_sub
+        if subtitle:
+            old_sub = programme.find("sub-title")
+            if old_sub is not None:
+                programme.remove(old_sub)
+            sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
+            sub_el.text = subtitle
 
         if episode is not None:
-            s_num = season if (season and season > 0) else 1
-            e_num = episode if episode > 0 else 1
-            ep_code = f"S{s_num:02d}E{e_num:02d}"
-
-            # Rozdzielamy tytuł serialu i tytuł odcinka, jeśli były sklejone w <title>
-            if title_el is not None and title_el.text:
-                clean_series, title_ep = split_title_and_episode(title_el.text)
-                if title_ep:
-                    title_el.text = clean_series
-                    if not subtitle:
-                        subtitle = title_ep
-
-            # Zostawiamy tag <episode-num system="xmltv_ns">, aby Sparkle TV rozpoznawał serial i tworzył pełne nazwy plików DVR
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
+
+            s_num = season if (season and season > 0) else 1
+            e_num = episode if episode > 0 else 1
 
             ep_ns = ET.SubElement(
                 programme, "episode-num", {"system": "xmltv_ns"}
             )
             ep_ns.text = f"{s_num - 1}.{e_num - 1}."
 
-            # W <sub-title> umieszczamy: S01E03 - Tytuł odcinka (lub samo S01E03)
-            if existing_sub_el is not None:
-                programme.remove(existing_sub_el)
-
-            sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
-            if subtitle:
-                sub_el.text = f"{ep_code} - {subtitle}"
-            else:
-                sub_el.text = ep_code
+            ep_on = ET.SubElement(
+                programme, "episode-num", {"system": "onscreen"}
+            )
+            ep_on.text = f"S{s_num:02d}E{e_num:02d}"
 
             updated_count += 1
 
