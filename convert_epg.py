@@ -5,7 +5,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 # Możesz użyć zarówno plar.xml (czyste tagi), jak i pltv.gz (pełna lista)
-EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh")
+EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
 ROMAN_MAP = {
