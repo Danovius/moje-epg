@@ -98,7 +98,6 @@ def parse_episode_info(desc_text):
 
 
 def clean_existing_subtitle(text):
-    """Usuwa z początku podtytułu stare oznaczenia typu 'S1E3', 'S01E03 - ', 'Odc. 3: ' itp."""
     if not text:
         return None
     cleaned = re.sub(
@@ -139,7 +138,6 @@ def main():
 
         existing_sub_el = programme.find("sub-title")
         if existing_sub_el is not None and existing_sub_el.text:
-            # Czyścimy stary numer odcinka z <sub-title> z OVH (np. 'S1E3' -> None, 'S1E3 - Tytuł' -> 'Tytuł')
             cleaned_sub = clean_existing_subtitle(existing_sub_el.text)
             if cleaned_sub:
                 subtitle = cleaned_sub
@@ -149,22 +147,14 @@ def main():
             e_num = episode if episode > 0 else 1
             ep_code = f"S{s_num:02d}E{e_num:02d}"
 
+            # Usuwamy wszystkie tagi <episode-num>, żeby Sparkle TV nie dublował ich z podtytułem
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
-
-            ep_ns = ET.SubElement(
-                programme, "episode-num", {"system": "xmltv_ns"}
-            )
-            ep_ns.text = f"{s_num - 1}.{e_num - 1}."
-
-            ep_on = ET.SubElement(
-                programme, "episode-num", {"system": "onscreen"}
-            )
-            ep_on.text = ep_code
 
             if existing_sub_el is not None:
                 programme.remove(existing_sub_el)
 
+            # Zostawiamy wyłącznie <sub-title> z S01E03 — Sparkle TV wyświetli go raz i użyje w nazwie pliku DVR
             sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
             if subtitle:
                 sub_el.text = f"{ep_code} - {subtitle}"
