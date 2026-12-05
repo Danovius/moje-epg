@@ -4,8 +4,7 @@ import re
 import urllib.request
 import xml.etree.ElementTree as ET
 
-# Możesz użyć zarówno plar.xml (czyste tagi), jak i pltv.gz (pełna lista)
-EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/plar.gz")
+EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
 OUTPUT_FILE = "epg_sparkle.xml.gz"
 
 ROMAN_MAP = {
@@ -37,7 +36,6 @@ def sanitize_xml(xml_bytes):
 
 
 def parse_from_onscreen(programme):
-    """Odczytuje czysty tag <episode-num system='onscreen'> (np. z pliku plar.xml)."""
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             m = re.search(
@@ -52,7 +50,6 @@ def parse_from_onscreen(programme):
 
 
 def parse_episode_info(desc_text):
-    """Wyciąga sezon, odcinek i podtytuł z opisu <desc>, ignorując słowo 'serial' i rok 'R: 2002'."""
     if not desc_text:
         return None, None, None
 
@@ -60,13 +57,11 @@ def parse_episode_info(desc_text):
     episode = None
     subtitle = None
 
-    # 1. Ścisły wzorzec S2E1 / S02E01 (nie myli się ze słowem 'serial' ani rokiem '2002')
     se_match = re.search(r"\bS0*(\d+)\s*E0*(\d+)\b", desc_text, re.IGNORECASE)
     if se_match:
         season = int(se_match.group(1))
         episode = int(se_match.group(2))
     else:
-        # 2. Szukanie pełnych słów Sezon / Seria (granica słowa \b chroni przed 'serial')
         s_match = re.search(
             r"\b(?:Sezon|Seria)\s*0*(\d+)\b", desc_text, re.IGNORECASE
         )
@@ -81,7 +76,6 @@ def parse_episode_info(desc_text):
             if r_match:
                 season = ROMAN_MAP.get(r_match.group(1).upper())
 
-        # 3. Szukanie odcinka (Odc. 5, Odcinek 5, Ep. 5, E05)
         e_match = re.search(
             r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*0*(\d+)\b",
             desc_text,
@@ -90,7 +84,6 @@ def parse_episode_info(desc_text):
         if e_match:
             episode = int(e_match.group(1))
 
-    # 4. Wyciąganie tytułu odcinka po dwukropku lub myślniku
     sub_match = re.search(
         r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
         desc_text,
@@ -104,6 +97,19 @@ def parse_episode_info(desc_text):
     return season, episode, subtitle
 
 
+def clean_existing_subtitle(text):
+    """Usuwa z początku podtytułu stare oznaczenia typu 'S1E3', 'S01E03 - ', 'Odc. 3: ' itp."""
+    if not text:
+        return None
+    cleaned = re.sub(
+        r"^(?:S\d+\s*E\d+|Odcinek\s*\d+|Odc\.?\s*\d+|Ep\.?\s*\d+|E\d+)(?:/\d+)?\s*[:\-–]?\s*",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    return cleaned if cleaned else None
+
+
 def main():
     print(f"Pobieranie EPG z {EPG_URL}...")
     req = urllib.request.Request(
@@ -112,11 +118,9 @@ def main():
     with urllib.request.urlopen(req, timeout=60) as response:
         raw_data = response.read()
 
-    if raw_data[:2] == b"\x1f\x8b":
-        xml_data = gzip.decompress(raw_data)
-    else:
-        xml_data = raw_data
-
+    xml_data = (
+        gzip.decompress(raw_data) if raw_data[:2] == b"\x1f\x8b" else raw_data
+    )
     xml_data = sanitize_xml(xml_data)
 
     print("Przetwarzanie XML...")
@@ -127,24 +131,24 @@ def main():
         desc_el = programme.find("desc")
         desc_text = desc_el.text if desc_el is not None else ""
 
-        # Najpierw sprawdzamy gotowy tag onscreen (z plar.xml), a jeśli go nie ma - parsujemy opis
         on_season, on_episode = parse_from_onscreen(programme)
         desc_season, desc_episode, subtitle = parse_episode_info(desc_text)
 
         season = on_season if on_season is not None else desc_season
         episode = on_episode if on_episode is not None else desc_episode
 
-        # Jeśli istnieje już <sub-title> w źródle (np. w plar.xml), zachowujemy go
         existing_sub_el = programme.find("sub-title")
         if existing_sub_el is not None and existing_sub_el.text:
-            subtitle = existing_sub_el.text.strip()
+            # Czyścimy stary numer odcinka z <sub-title> z OVH (np. 'S1E3' -> None, 'S1E3 - Tytuł' -> 'Tytuł')
+            cleaned_sub = clean_existing_subtitle(existing_sub_el.text)
+            if cleaned_sub:
+                subtitle = cleaned_sub
 
         if episode is not None:
             s_num = season if (season and season > 0) else 1
             e_num = episode if episode > 0 else 1
             ep_code = f"S{s_num:02d}E{e_num:02d}"
 
-            # Czyścimy stare tagi episode-num i wstawiamy czysty zestaw pod Sparkle TV
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
 
@@ -158,15 +162,12 @@ def main():
             )
             ep_on.text = ep_code
 
-            # Wstawiamy numer odcinka do <sub-title>, aby nagrywarka DVR Sparkle TV zapisała go w nazwie pliku
             if existing_sub_el is not None:
                 programme.remove(existing_sub_el)
 
             sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
-            if subtitle and not subtitle.startswith(ep_code):
+            if subtitle:
                 sub_el.text = f"{ep_code} - {subtitle}"
-            elif subtitle:
-                sub_el.text = subtitle
             else:
                 sub_el.text = ep_code
 
