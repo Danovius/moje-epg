@@ -40,7 +40,7 @@ def parse_episode_info(programme, desc_text):
     episode = None
     subtitle = None
 
-    # 1. NAJPIERW sprawdzamy gotowy tag <episode-num system="onscreen"> z epg.ovh (np. S2E1)
+    # 1. Najpierw czytamy gotowy tag <episode-num system="onscreen"> z epg.ovh (np. S2E1)
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             m = re.search(
@@ -51,7 +51,7 @@ def parse_episode_info(programme, desc_text):
                 episode = int(m.group(2))
                 break
 
-    # 2. Jeśli w XML nie było tagu onscreen, szukamy w opisie <desc> (z granicą słowa \b, żeby nie łapać 'serial' i '2002')
+    # 2. Jeśli brak onscreen, szukamy w opisie <desc> (ignorując słowo 'serial' i rok '2002')
     if episode is None and desc_text:
         se_match = re.search(
             r"\bS0*(\d+)\s*E0*(\d+)\b", desc_text, re.IGNORECASE
@@ -82,7 +82,7 @@ def parse_episode_info(programme, desc_text):
             if e_match:
                 episode = int(e_match.group(1))
 
-    # 3. Wyciąganie tytułu odcinka z opisu (dokładnie jak w skrypcie z PDF-a)
+    # 3. Wyciąganie tytułu odcinka z opisu (gdy nie ma go w <sub-title>)
     if desc_text:
         sub_match = re.search(
             r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
@@ -118,21 +118,29 @@ def main():
         desc_el = programme.find("desc")
         desc_text = desc_el.text if desc_el is not None else ""
 
-        season, episode, subtitle = parse_episode_info(programme, desc_text)
+        season, episode, desc_subtitle = parse_episode_info(
+            programme, desc_text
+        )
 
-        if subtitle:
-            old_sub = programme.find("sub-title")
-            if old_sub is not None:
-                programme.remove(old_sub)
-            sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
-            sub_el.text = subtitle
+        # Sprawdzamy, czy w pliku źródłowym (plar.xml) istnieje już <sub-title> z tytułem odcinka
+        old_sub = programme.find("sub-title")
+        existing_sub_text = (
+            old_sub.text.strip()
+            if (old_sub is not None and old_sub.text)
+            else None
+        )
+        final_subtitle = (
+            existing_sub_text if existing_sub_text else desc_subtitle
+        )
 
         if episode is not None:
-            for old_ep in programme.findall("episode-num"):
-                programme.remove(old_ep)
-
             s_num = season if (season and season > 0) else 1
             e_num = episode if episode > 0 else 1
+            ep_code = f"S{s_num:02d}E{e_num:02d}"
+
+            # Zapisujemy oba tagi <episode-num> (zostawiamy jak w działającym skrypcie z PDF)
+            for old_ep in programme.findall("episode-num"):
+                programme.remove(old_ep)
 
             ep_ns = ET.SubElement(
                 programme, "episode-num", {"system": "xmltv_ns"}
@@ -142,9 +150,34 @@ def main():
             ep_on = ET.SubElement(
                 programme, "episode-num", {"system": "onscreen"}
             )
-            ep_on.text = f"S{s_num:02d}E{e_num:02d}"
+            ep_on.text = ep_code
+
+            # Wstawiamy numer odcinka do <sub-title>, dzięki czemu Sparkle TV zapisze w nazwie pliku:
+            # Tytuł serialu - S02E01 - Tytuł odcinka (lub Tytuł serialu - S02E01)
+            if old_sub is not None:
+                programme.remove(old_sub)
+
+            sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
+            if final_subtitle:
+                # Jeśli przypadkiem tytuł odcinka zaczynał się od S2E1, czyścimy dubel
+                clean_sub = re.sub(
+                    r"^S\d+\s*E\d+\s*[:\-–]?\s*",
+                    "",
+                    final_subtitle,
+                    flags=re.IGNORECASE,
+                ).strip()
+                if clean_sub:
+                    sub_el.text = f"{ep_code} - {clean_sub}"
+                else:
+                    sub_el.text = ep_code
+            else:
+                sub_el.text = ep_code
 
             updated_count += 1
+        elif final_subtitle:
+            if old_sub is None:
+                sub_el = ET.SubElement(programme, "sub-title", {"lang": "pl"})
+                sub_el.text = final_subtitle
 
     print(f"Zaktualizowano metadane dla {updated_count} audycji.")
     xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
