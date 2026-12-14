@@ -30,6 +30,6 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add epg_sparkle.xml.gz
+          git add epg_sparkle.xml.gz epg_tivimate.xml.gz
           git commit -m "Automatyczna aktualizacja EPG" || exit 0
           git push
