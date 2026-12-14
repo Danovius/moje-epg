@@ -170,7 +170,13 @@ def main():
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
 
-                        updated_count += 1
+            ep_ns = ET.SubElement(programme, "episode-num", {"system": "xmltv_ns"})
+            ep_ns.text = f"{s_num - 1}.{e_num - 1}."
+
+            ep_on = ET.SubElement(programme, "episode-num", {"system": "onscreen"})
+            ep_on.text = ep_code
+
+            updated_count += 1
 
     print(f"Zaktualizowano metadane dla {updated_count} audycji.")
     xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
