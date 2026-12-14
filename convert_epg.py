@@ -136,6 +136,9 @@ def main():
     with urllib.request.urlopen(req, timeout=60) as response:
         raw_data = response.read()
 
+    if len(raw_data) < 10000:
+        raise ValueError(f"Pobrany plik jest za mały ({len(raw_data)} B) — prawdopodobnie zły link EPG_URL lub blokada serwera.")
+
     xml_data = gzip.decompress(raw_data) if raw_data[:2] == b"\x1f\x8b" else raw_data
     xml_data = sanitize_xml(xml_data)
 
@@ -172,6 +175,19 @@ def main():
             updated_count += 1
 
     print(f"Zaktualizowano metadane dla {updated_count} audycji.")
+
+    if updated_count == 0:
+        raise ValueError("Nie znaleziono żadnych audycji w pliku XML — przerwano, aby nie zapisać pustego pliku.")
+
+    save_gz(root_sparkle, OUTPUT_SPARKLE)
+
+    root_tivimate = copy.deepcopy(root_sparkle)
+    for programme in root_tivimate.findall("programme"):
+        for old_ep in programme.findall("episode-num"):
+            programme.remove(old_ep)
+
+    save_gz(root_tivimate, OUTPUT_TIVIMATE)
+
 
     # 1. Zapis pliku pod Sparkle TV (z tagami episode-num)
     save_gz(root_sparkle, OUTPUT_SPARKLE)
