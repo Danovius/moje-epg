@@ -5,7 +5,7 @@ import re
 import urllib.request
 import xml.etree.ElementTree as ET
 
-# Wklej pełny link do pliku EPG (np. https://epg.ovh)
+# Adres źródłowy pliku EPG z epg.ovh (np. https://epg.ovh lub https://epg.ovh)
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
 OUTPUT_SPARKLE = "epg_sparkle.xml.gz"
 OUTPUT_TIVIMATE = "epg_tivimate.xml.gz"
@@ -66,6 +66,16 @@ def extract_se_from_text(text):
 
     return season, episode
 
+def is_series_programme(programme, desc_text, has_separator):
+    for cat in programme.findall("category"):
+        if cat.text and "serial" in cat.text.lower():
+            return True
+    if desc_text and re.search(r"\bserial\b", desc_text, re.IGNORECASE):
+        return True
+    if has_separator:
+        return True
+    return False
+
 def parse_programme(programme):
     title_el = programme.find("title")
     sub_el = programme.find("sub-title")
@@ -95,12 +105,14 @@ def parse_programme(programme):
 
     series_title = title_text
     ep_title = clean_episode_prefix(sub_text)
+    has_separator = False
 
     m_split = re.match(r"^([^:–\-]+?)\s*(?::|\s+[\-–])\s+(.+)$", series_title)
     if m_split:
         cand_series = m_split.group(1).strip()
         cand_ep = clean_episode_prefix(m_split.group(2).strip())
         if len(cand_series) >= 2:
+            has_separator = True
             series_title = cand_series
             if cand_ep and not ep_title:
                 ep_title = cand_ep
@@ -115,6 +127,21 @@ def parse_programme(programme):
             candidate = sub_match.group(1).strip()
             if 2 < len(candidate) < 80:
                 ep_title = candidate
+
+    if episode is None and is_series_programme(programme, desc_text, has_separator):
+        if ep_title:
+            m_end_ep = re.match(r"^(.+?)\s+(\d{1,3})$", ep_title)
+            if m_end_ep:
+                ep_title = m_end_ep.group(1).strip()
+                episode = int(m_end_ep.group(2))
+            elif re.match(r"^\d{1,3}$", ep_title):
+                episode = int(ep_title)
+                ep_title = None
+        else:
+            m_end_title = re.match(r"^(.+?)\s+(\d{1,3})$", series_title)
+            if m_end_title:
+                series_title = m_end_title.group(1).strip()
+                episode = int(m_end_title.group(2))
 
     return series_title, ep_title, season, episode
 
@@ -188,18 +215,5 @@ def main():
 
     save_gz(root_tivimate, OUTPUT_TIVIMATE)
 
-
-    # 1. Zapis pliku pod Sparkle TV (z tagami episode-num)
-    save_gz(root_sparkle, OUTPUT_SPARKLE)
-
-    # 2. Kopia pod TiviMate (usuwamy wszystkie tagi episode-num, żeby nie dublowały numeracji)
-    root_tivimate = copy.deepcopy(root_sparkle)
-    for programme in root_tivimate.findall("programme"):
-        for old_ep in programme.findall("episode-num"):
-            programme.remove(old_ep)
-
-    save_gz(root_tivimate, OUTPUT_TIVIMATE)
-
 if __name__ == "__main__":
     main()
-
