@@ -145,11 +145,15 @@ def parse_programme(programme):
 
     return series_title, ep_title, season, episode
 
+import io
+
 def save_gz(root_el, filename):
-    xml_bytes = ET.tostring(root_el, encoding="utf-8", xml_declaration=True)
+    buf = io.BytesIO()
+    tree = ET.ElementTree(root_el)
+    tree.write(buf, encoding="utf-8", xml_declaration=True)
     with gzip.open(filename, "wb") as f_out:
-        f_out.write(xml_bytes)
-    print("Zapisano plik:", filename)
+        f_out.write(buf.getvalue())
+    print("Zapisano poprawny plik XMLTV:", filename)
 
 def main():
     print(f"Pobieranie EPG z {EPG_URL}...")
