@@ -1,11 +1,12 @@
 import copy
 import gzip
+import io
 import os
 import re
 import urllib.request
 import xml.etree.ElementTree as ET
 
-# Adres źródłowy pliku EPG z epg.ovh (np. https://epg.ovh lub https://epg.ovh)
+# Wklej tutaj swój dokładny link do pliku (np. https://epg.ovh)
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
 OUTPUT_SPARKLE = "epg_sparkle.xml.gz"
 OUTPUT_TIVIMATE = "epg_tivimate.xml.gz"
@@ -88,6 +89,7 @@ def parse_programme(programme):
     season = None
     episode = None
 
+    # 1. Szukanie w tagu <episode-num system="onscreen">
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             s, e = extract_se_from_text(ep.text)
@@ -95,6 +97,7 @@ def parse_programme(programme):
                 season, episode = s, e
                 break
 
+    # 2. Szukanie jawnych wzorców (S2E1, 2x01, Odc. 3) w tytule, podtytule i opisie
     if episode is None:
         for field in (title_text, sub_text, desc_text):
             s, e = extract_se_from_text(field)
@@ -103,9 +106,22 @@ def parse_programme(programme):
                 episode = e
                 break
 
+    # 3. NOWE (SkyShowtime): wzorzec "serial kryminalny. 3. rok ..." w podtytule lub opisie
+    if episode is None:
+        for field in (sub_text, desc_text):
+            m_sky = re.search(r"\bserial[^.]*\.\s*0*(\d{1,3})\.\s*(?:rok\b|R:)", field, re.IGNORECASE)
+            if m_sky:
+                episode = int(m_sky.group(1))
+                break
+
+    # 4. Rozdzielenie tytułu serialu i tytułu odcinka (np. "Marshals - Tytuł odcinka 3")
     series_title = title_text
     ep_title = clean_episode_prefix(sub_text)
     has_separator = False
+
+    # Jeśli podtytuł to tylko metryczka z OVH ("serial kryminalny. 3. rok 2025"), nie traktujemy jej jako tytułu odcinka
+    if ep_title and re.match(r"^serial\b.*\.\s*\d+\.\s*(?:rok\b|R:)", ep_title, re.IGNORECASE):
+        ep_title = None
 
     m_split = re.match(r"^([^:–\-]+?)\s*(?::|\s+[\-–])\s+(.+)$", series_title)
     if m_split:
@@ -117,6 +133,7 @@ def parse_programme(programme):
             if cand_ep and not ep_title:
                 ep_title = cand_ep
 
+    # 5. Wyciąganie tytułu odcinka z opisu <desc>, jeśli brak
     if not ep_title and desc_text:
         sub_match = re.search(
             r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
@@ -128,6 +145,7 @@ def parse_programme(programme):
             if 2 < len(candidate) < 80:
                 ep_title = candidate
 
+    # 6. Samotna liczba na końcu tytułu lub podtytułu (np. "Marshals - Tytuł odcinka 3")
     if episode is None and is_series_programme(programme, desc_text, has_separator):
         if ep_title:
             m_end_ep = re.match(r"^(.+?)\s+(\d{1,3})$", ep_title)
@@ -145,15 +163,13 @@ def parse_programme(programme):
 
     return series_title, ep_title, season, episode
 
-import io
-
 def save_gz(root_el, filename):
     buf = io.BytesIO()
     tree = ET.ElementTree(root_el)
     tree.write(buf, encoding="utf-8", xml_declaration=True)
     with gzip.open(filename, "wb") as f_out:
         f_out.write(buf.getvalue())
-    print("Zapisano poprawny plik XMLTV:", filename)
+    print(f"Zapisano plik {filename} ({os.path.getsize(filename)} B)")
 
 def main():
     print(f"Pobieranie EPG z {EPG_URL}...")
@@ -167,11 +183,11 @@ def main():
     with urllib.request.urlopen(req, timeout=60) as response:
         raw_data = response.read()
 
-    if len(raw_data) < 10000:
-        raise ValueError(f"Pobrany plik jest za mały ({len(raw_data)} B) — prawdopodobnie zły link EPG_URL lub blokada serwera.")
-
     xml_data = gzip.decompress(raw_data) if raw_data[:2] == b"\x1f\x8b" else raw_data
     xml_data = sanitize_xml(xml_data)
+
+    if b"<tv" not in xml_data[:2000]:
+        raise ValueError("Pobrany plik nie jest poprawnym XMLTV (brak tagu <tv>) — sprawdź link EPG_URL!")
 
     print("Przetwarzanie XML...")
     root_sparkle = ET.fromstring(xml_data)
@@ -208,7 +224,7 @@ def main():
     print(f"Zaktualizowano metadane dla {updated_count} audycji.")
 
     if updated_count == 0:
-        raise ValueError("Nie znaleziono żadnych audycji w pliku XML — przerwano, aby nie zapisać pustego pliku.")
+        raise ValueError("Nie znaleziono żadnych audycji do aktualizacji — przerwano zapis.")
 
     save_gz(root_sparkle, OUTPUT_SPARKLE)
 
