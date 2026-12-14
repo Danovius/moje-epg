@@ -1,3 +1,4 @@
+import copy
 import gzip
 import os
 import re
@@ -6,7 +7,8 @@ import xml.etree.ElementTree as ET
 
 # Wklej pełny link do pliku EPG (np. https://epg.ovh)
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
-OUTPUT_FILE = "epg_sparkle.xml.gz"
+OUTPUT_SPARKLE = "epg_sparkle.xml.gz"
+OUTPUT_TIVIMATE = "epg_tivimate.xml.gz"
 
 ROMAN_MAP = {
     "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5,
@@ -21,7 +23,6 @@ def sanitize_xml(xml_bytes):
     return text.encode("utf-8")
 
 def clean_episode_prefix(text):
-    """Usuwa z tekstu stare oznaczenia odcinka (np. 'S1E3 - ', 'Odc. 3: '), żeby nie było dubli."""
     if not text:
         return None
     cleaned = re.sub(
@@ -33,16 +34,13 @@ def clean_episode_prefix(text):
     return cleaned if cleaned else None
 
 def extract_se_from_text(text):
-    """Wyciąga (sezon, odcinek) z dowolnego pola tekstowego."""
     if not text:
         return None, None
 
-    # 1. Wzorzec S2E1 / S02E01 / S2 E1
     m_se = re.search(r"\bS0*(\d+)\s*E0*(\d+)\b", text, re.IGNORECASE)
     if m_se:
         return int(m_se.group(1)), int(m_se.group(2))
 
-    # 2. Wzorzec 2x01 / 02x01
     m_x = re.search(r"\b0*(\d{1,2})x0*(\d{1,3})\b", text, re.IGNORECASE)
     if m_x:
         return int(m_x.group(1)), int(m_x.group(2))
@@ -50,12 +48,10 @@ def extract_se_from_text(text):
     season = None
     episode = None
 
-    # 3. Sezon cyframi arabskimi (Sezon 2, Seria 2)
     s_match = re.search(r"\b(?:Sezon|Seria)\s*0*(\d+)\b", text, re.IGNORECASE)
     if s_match:
         season = int(s_match.group(1))
     else:
-        # 4. Sezon cyframi rzymskimi (Sezon II, Seria IV)
         r_match = re.search(
             r"\b(?:Sezon|Seria)\s+(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV)\b",
             text,
@@ -64,7 +60,6 @@ def extract_se_from_text(text):
         if r_match:
             season = ROMAN_MAP.get(r_match.group(1).upper())
 
-    # 5. Numer odcinka (Odc. 5, Odcinek 5, Ep. 5, E05, odc. 5/12)
     e_match = re.search(r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*0*(\d+)\b", text, re.IGNORECASE)
     if e_match:
         episode = int(e_match.group(1))
@@ -83,7 +78,6 @@ def parse_programme(programme):
     season = None
     episode = None
 
-    # Krok 1: Szukamy w tagu <episode-num system="onscreen">
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             s, e = extract_se_from_text(ep.text)
@@ -91,7 +85,6 @@ def parse_programme(programme):
                 season, episode = s, e
                 break
 
-    # Krok 2: Jeśli brak w onscreen, szukamy w <title>, <sub-title> oraz <desc>
     if episode is None:
         for field in (title_text, sub_text, desc_text):
             s, e = extract_se_from_text(field)
@@ -100,11 +93,9 @@ def parse_programme(programme):
                 episode = e
                 break
 
-    # Krok 3: Ustalenie czystego tytułu serialu i czystego tytułu odcinka
     series_title = title_text
     ep_title = clean_episode_prefix(sub_text)
 
-    # Jeśli w <title> jest sklejony tytuł serialu i odcinka (np. "Detektyw Foyle: Lekcja")
     m_split = re.match(r"^([^:–\-]+?)\s*(?::|\s+[\-–])\s+(.+)$", series_title)
     if m_split:
         cand_series = m_split.group(1).strip()
@@ -114,7 +105,6 @@ def parse_programme(programme):
             if cand_ep and not ep_title:
                 ep_title = cand_ep
 
-    # Jeśli nadal nie ma tytułu odcinka, próbujemy wyciągnąć go z opisu <desc> (np. "Odc. 5: Powrót.")
     if not ep_title and desc_text:
         sub_match = re.search(
             r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
@@ -127,6 +117,12 @@ def parse_programme(programme):
                 ep_title = candidate
 
     return series_title, ep_title, season, episode
+
+def save_gz(root_el, filename):
+    xml_bytes = ET.tostring(root_el, encoding="utf-8", xml_declaration=True)
+    with gzip.open(filename, "wb") as f_out:
+        f_out.write(xml_bytes)
+    print("Zapisano plik:", filename)
 
 def main():
     print(f"Pobieranie EPG z {EPG_URL}...")
@@ -144,10 +140,10 @@ def main():
     xml_data = sanitize_xml(xml_data)
 
     print("Przetwarzanie XML...")
-    root = ET.fromstring(xml_data)
+    root_sparkle = ET.fromstring(xml_data)
     updated_count = 0
 
-    for programme in root.findall("programme"):
+    for programme in root_sparkle.findall("programme"):
         title_el = programme.find("title")
         if title_el is None or not title_el.text:
             continue
@@ -159,14 +155,11 @@ def main():
             e_num = episode if episode > 0 else 1
             ep_code = f"S{s_num:02d}E{e_num:02d}"
 
-            # Budujemy dokładnie taki <title>, jakiego oczekujesz:
-            # Tytuł serialu - Tytuł odcinka - S01E03 (lub Tytuł serialu - S01E03, gdy brak tytułu odcinka)
             if ep_title:
                 title_el.text = f"{series_title} - {ep_title} - {ep_code}"
             else:
                 title_el.text = f"{series_title} - {ep_code}"
 
-            # Ujednolicamy tagi <episode-num> (bez duplikatów)
             for old_ep in programme.findall("episode-num"):
                 programme.remove(old_ep)
 
@@ -179,10 +172,18 @@ def main():
             updated_count += 1
 
     print(f"Zaktualizowano metadane dla {updated_count} audycji.")
-    xml_bytes = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    with gzip.open(OUTPUT_FILE, "wb") as f_out:
-        f_out.write(xml_bytes)
-    print("Zapisano plik:", OUTPUT_FILE)
+
+    # 1. Zapis pliku pod Sparkle TV (z tagami episode-num)
+    save_gz(root_sparkle, OUTPUT_SPARKLE)
+
+    # 2. Kopia pod TiviMate (usuwamy wszystkie tagi episode-num, żeby nie dublowały numeracji)
+    root_tivimate = copy.deepcopy(root_sparkle)
+    for programme in root_tivimate.findall("programme"):
+        for old_ep in programme.findall("episode-num"):
+            programme.remove(old_ep)
+
+    save_gz(root_tivimate, OUTPUT_TIVIMATE)
 
 if __name__ == "__main__":
     main()
+
