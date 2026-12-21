@@ -25,6 +25,8 @@ jobs:
 
       - name: Konwersja EPG
         run: python convert_epg.py
+        env:
+          RUN_ONCE: "1"
 
       - name: Zapisanie nowego pliku w repozytorium
         run: |
@@ -33,3 +35,4 @@ jobs:
           git add epg_sparkle.xml.gz epg_tivimate.xml.gz
           git commit -m "Automatyczna aktualizacja EPG" || exit 0
           git push
+          
