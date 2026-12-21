@@ -214,8 +214,26 @@ def run_once():
             "Accept": "*/*",
         },
     )
-    with urllib.request.urlopen(req, timeout=60) as response:
-        raw_data = response.read()
+        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as response:
+        total = int(response.headers.get("Content-Length", 0) or 0)
+        log.info("Rozpoczęto pobieranie (%s B)...", total or "?")
+        chunks = []
+        downloaded = 0
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            downloaded += len(chunk)
+            if total:
+                log.info("Pobrano %d/%d B (%d%%)", downloaded, total, downloaded * 100 // total)
+            else:
+                log.info("Pobrano %d B...", downloaded)
+        raw_data = b"".join(chunks)
+    log.info("Pobrano %d B.", len(raw_data))
+
+    DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "180"))
+    RUN_ONCE = os.environ.get("RUN_ONCE", "").lower() in ("1", "true", "yes")
 
     xml_data = gzip.decompress(raw_data) if raw_data[:2] == b"\x1f\x8b" else raw_data
     xml_data = sanitize_xml(xml_data)
