@@ -20,8 +20,10 @@ try:
 except ValueError:
     SCHEDULE_HOURS = 8
 if SCHEDULE_HOURS not in (8, 12):
-    logging.warning("SCHEDULE_HOURS=%s nieobsługiwane – ustawiam 8.", SCHEDULE_HOURS)
     SCHEDULE_HOURS = 8
+
+# Limit czasu pobierania w sekundach (domyślnie 180 = 3 minuty)
+DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "180"))
 
 RUN_ONCE = os.environ.get("RUN_ONCE", "").lower() in ("1", "true", "yes")
 
@@ -115,7 +117,6 @@ def parse_programme(programme):
     season = None
     episode = None
 
-    # 1. Szukanie w tagu <episode-num system="onscreen">
     for ep in programme.findall("episode-num"):
         if ep.attrib.get("system") == "onscreen" and ep.text:
             s, e = extract_se_from_text(ep.text)
@@ -123,7 +124,6 @@ def parse_programme(programme):
                 season, episode = s, e
                 break
 
-    # 2. Szukanie jawnych wzorców (S2E1, 2x01, Odc. 3) w tytule, podtytule i opisie
     if episode is None:
         for field in (title_text, sub_text, desc_text):
             s, e = extract_se_from_text(field)
@@ -132,7 +132,6 @@ def parse_programme(programme):
                 episode = e
                 break
 
-    # 3. NOWE (SkyShowtime): wzorzec "serial kryminalny. 3. rok ..." w podtytule lub opisie
     if episode is None:
         for field in (sub_text, desc_text):
             m_sky = re.search(r"\bserial[^.]*\.\s*0*(\d{1,3})\.\s*(?:rok\b|R:)", field, re.IGNORECASE)
@@ -140,12 +139,10 @@ def parse_programme(programme):
                 episode = int(m_sky.group(1))
                 break
 
-    # 4. Rozdzielenie tytułu serialu i tytułu odcinka (np. "Marshals - Tytuł odcinka 3")
     series_title = title_text
     ep_title = clean_episode_prefix(sub_text)
     has_separator = False
 
-    # Jeśli podtytuł to tylko metryczka z OVH ("serial kryminalny. 3. rok 2025"), nie traktujemy jej jako tytułu odcinka
     if ep_title and re.match(r"^serial\b.*\.\s*\d+\.\s*(?:rok\b|R:)", ep_title, re.IGNORECASE):
         ep_title = None
 
@@ -159,7 +156,6 @@ def parse_programme(programme):
             if cand_ep and not ep_title:
                 ep_title = cand_ep
 
-    # 5. Wyciąganie tytułu odcinka z opisu <desc>, jeśli brak
     if not ep_title and desc_text:
         sub_match = re.search(
             r"\b(?:Odcinek|Odc\.?|Ep\.?|E)\s*\d+(?:/\d+)?\s*[\)\]]?\s*[:\-–]\s*([^\.\n]+)",
@@ -171,7 +167,6 @@ def parse_programme(programme):
             if 2 < len(candidate) < 80:
                 ep_title = candidate
 
-    # 6. Samotna liczba na końcu tytułu lub podtytułu (np. "Marshals - Tytuł odcinka 3")
     if episode is None and is_series_programme(programme, desc_text, has_separator):
         if ep_title:
             m_end_ep = re.match(r"^(.+?)\s+(\d{1,3})$", ep_title)
@@ -214,7 +209,7 @@ def run_once():
             "Accept": "*/*",
         },
     )
-        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as response:
+    with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as response:
         total = int(response.headers.get("Content-Length", 0) or 0)
         log.info("Rozpoczęto pobieranie (%s B)...", total or "?")
         chunks = []
@@ -226,14 +221,12 @@ def run_once():
             chunks.append(chunk)
             downloaded += len(chunk)
             if total:
-                log.info("Pobrano %d/%d B (%d%%)", downloaded, total, downloaded * 100 // total)
+                pct = downloaded * 100 // total
+                log.info("Pobrano %d/%d B (%d%%)", downloaded, total, pct)
             else:
                 log.info("Pobrano %d B...", downloaded)
         raw_data = b"".join(chunks)
     log.info("Pobrano %d B.", len(raw_data))
-
-    DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "180"))
-    RUN_ONCE = os.environ.get("RUN_ONCE", "").lower() in ("1", "true", "yes")
 
     xml_data = gzip.decompress(raw_data) if raw_data[:2] == b"\x1f\x8b" else raw_data
     xml_data = sanitize_xml(xml_data)
