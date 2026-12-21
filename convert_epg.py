@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 
 # ------------------ KONFIGURACJA ------------------
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
@@ -24,6 +25,9 @@ if SCHEDULE_HOURS not in (8, 12):
 
 # Limit czasu pobierania w sekundach (domyślnie 180 = 3 minuty)
 DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "180"))
+
+# Minimalny zasięg EPG w dniach (ostrzeżenie, jeśli mniej)
+MIN_EPG_DAYS = int(os.environ.get("MIN_EPG_DAYS", "2"))
 
 RUN_ONCE = os.environ.get("RUN_ONCE", "").lower() in ("1", "true", "yes")
 
@@ -185,6 +189,85 @@ def parse_programme(programme):
     return series_title, ep_title, season, episode
 
 
+def parse_xmltv_time(value):
+    """Parsuje datę XMLTV (np. '20261221120000 +0000') do datetime UTC."""
+    if not value:
+        return None
+    value = value.strip()
+    # Format: YYYYMMDDHHMMSS [+/-HHMM]
+    m = re.match(r"^(\d{14})", value)
+    if not m:
+        return None
+    try:
+        dt = datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
+        return dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def check_epg_coverage(root_el):
+    """
+    Sprawdza zakres czasowy EPG.
+    Zwraca (min_start, max_start, liczba_programów).
+    """
+    min_start = None
+    max_start = None
+    count = 0
+
+    for programme in root_el.findall("programme"):
+        start_attr = programme.attrib.get("start")
+        if not start_attr:
+            continue
+        dt = parse_xmltv_time(start_attr)
+        if dt is None:
+            continue
+        count += 1
+        if min_start is None or dt < min_start:
+            min_start = dt
+        if max_start is None or dt > max_start:
+            max_start = dt
+
+    return min_start, max_start, count
+
+
+def log_epg_coverage(root_el):
+    """Loguje zakres czasowy EPG i ostrzega, jeśli jest zbyt krótki."""
+    min_start, max_start, count = check_epg_coverage(root_el)
+
+    if count == 0:
+        log.warning("EPG nie zawiera żadnych audycji z datą startu!")
+        return
+
+    now = datetime.now(timezone.utc)
+    log.info(
+        "Zakres EPG: %s → %s (%d audycji)",
+        min_start.strftime("%Y-%m-%d %H:%M"),
+        max_start.strftime("%Y-%m-%d %H:%M"),
+        count,
+    )
+
+    days_forward = (max_start - now).days
+    if max_start < now:
+        log.warning(
+            "EPG kończy się w przeszłości! Ostatnia audycja: %s (dziś: %s)",
+            max_start.strftime("%Y-%m-%d %H:%M"),
+            now.strftime("%Y-%m-%d %H:%M"),
+        )
+    elif days_forward < MIN_EPG_DAYS:
+        log.warning(
+            "EPG kończy się za %.1f dni (min. %d dni). Ostatnia audycja: %s",
+            (max_start - now).total_seconds() / 86400,
+            MIN_EPG_DAYS,
+            max_start.strftime("%Y-%m-%d %H:%M"),
+        )
+    else:
+        log.info(
+            "EPG sięga %.1f dni w przód (OK, min. %d dni).",
+            (max_start - now).total_seconds() / 86400,
+            MIN_EPG_DAYS,
+        )
+
+
 def save_gz(root_el, filename):
     """Atomowy zapis gzip – najpierw do pliku tymczasowego."""
     buf = io.BytesIO()
@@ -236,6 +319,11 @@ def run_once():
 
     log.info("Przetwarzanie XML...")
     root_sparkle = ET.fromstring(xml_data)
+
+    # --- Sprawdzenie zakresu czasowego EPG ---
+    log_epg_coverage(root_sparkle)
+    # ----------------------------------------
+
     updated_count = 0
 
     for programme in root_sparkle.findall("programme"):
