@@ -1,15 +1,36 @@
 import copy
 import gzip
 import io
+import logging
 import os
 import re
+import sys
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 
-# Wklej tutaj swój dokładny link do pliku (np. https://epg.ovh)
+# ------------------ KONFIGURACJA ------------------
 EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
-OUTPUT_SPARKLE = "epg_sparkle.xml.gz"
-OUTPUT_TIVIMATE = "epg_tivimate.xml.gz"
+OUTPUT_SPARKLE = os.environ.get("OUTPUT_SPARKLE", "epg_sparkle.xml.gz")
+OUTPUT_TIVIMATE = os.environ.get("OUTPUT_TIVIMATE", "epg_tivimate.xml.gz")
+
+# Co ile godzin uruchamiać (8 lub 12). Domyślnie 8.
+try:
+    SCHEDULE_HOURS = int(os.environ.get("SCHEDULE_HOURS", "8"))
+except ValueError:
+    SCHEDULE_HOURS = 8
+if SCHEDULE_HOURS not in (8, 12):
+    logging.warning("SCHEDULE_HOURS=%s nieobsługiwane – ustawiam 8.", SCHEDULE_HOURS)
+    SCHEDULE_HOURS = 8
+
+RUN_ONCE = os.environ.get("RUN_ONCE", "").lower() in ("1", "true", "yes")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+log = logging.getLogger("epg")
 
 ROMAN_MAP = {
     "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5,
@@ -17,11 +38,13 @@ ROMAN_MAP = {
     "XI": 11, "XII": 12, "XIII": 13, "XIV": 14, "XV": 15,
 }
 
+
 def sanitize_xml(xml_bytes):
     text = xml_bytes.decode("utf-8", errors="replace")
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     text = re.sub(r"&(?!(?:amp|lt|gt|apos|quot|#\d+|#x[0-9a-fA-F]+);)", "&amp;", text)
     return text.encode("utf-8")
+
 
 def clean_episode_prefix(text):
     if not text:
@@ -33,6 +56,7 @@ def clean_episode_prefix(text):
         flags=re.IGNORECASE,
     ).strip()
     return cleaned if cleaned else None
+
 
 def extract_se_from_text(text):
     if not text:
@@ -67,6 +91,7 @@ def extract_se_from_text(text):
 
     return season, episode
 
+
 def is_series_programme(programme, desc_text, has_separator):
     for cat in programme.findall("category"):
         if cat.text and "serial" in cat.text.lower():
@@ -76,6 +101,7 @@ def is_series_programme(programme, desc_text, has_separator):
     if has_separator:
         return True
     return False
+
 
 def parse_programme(programme):
     title_el = programme.find("title")
@@ -163,16 +189,24 @@ def parse_programme(programme):
 
     return series_title, ep_title, season, episode
 
+
 def save_gz(root_el, filename):
+    """Atomowy zapis gzip – najpierw do pliku tymczasowego."""
     buf = io.BytesIO()
     tree = ET.ElementTree(root_el)
     tree.write(buf, encoding="utf-8", xml_declaration=True)
-    with gzip.open(filename, "wb") as f_out:
-        f_out.write(buf.getvalue())
-    print(f"Zapisano plik {filename} ({os.path.getsize(filename)} B)")
 
-def main():
-    print(f"Pobieranie EPG z {EPG_URL}...")
+    tmp_name = filename + ".tmp"
+    with gzip.open(tmp_name, "wb") as f_out:
+        f_out.write(buf.getvalue())
+    os.replace(tmp_name, filename)
+
+    log.info("Zapisano plik %s (%d B)", filename, os.path.getsize(filename))
+
+
+def run_once():
+    """Jedno pełne pobranie i przetworzenie EPG."""
+    log.info("Pobieranie EPG z %s...", EPG_URL)
     req = urllib.request.Request(
         EPG_URL,
         headers={
@@ -189,7 +223,7 @@ def main():
     if b"<tv" not in xml_data[:2000]:
         raise ValueError("Pobrany plik nie jest poprawnym XMLTV (brak tagu <tv>) — sprawdź link EPG_URL!")
 
-    print("Przetwarzanie XML...")
+    log.info("Przetwarzanie XML...")
     root_sparkle = ET.fromstring(xml_data)
     updated_count = 0
 
@@ -221,7 +255,7 @@ def main():
 
             updated_count += 1
 
-    print(f"Zaktualizowano metadane dla {updated_count} audycji.")
+    log.info("Zaktualizowano metadane dla %d audycji.", updated_count)
 
     if updated_count == 0:
         raise ValueError("Nie znaleziono żadnych audycji do aktualizacji — przerwano zapis.")
@@ -234,6 +268,41 @@ def main():
             programme.remove(old_ep)
 
     save_gz(root_tivimate, OUTPUT_TIVIMATE)
+
+
+def main():
+    if RUN_ONCE:
+        log.info("Tryb jednorazowy (RUN_ONCE=1).")
+        try:
+            run_once()
+            log.info("Zakończono jednorazowe uruchomienie.")
+        except Exception as exc:
+            log.exception("Błąd podczas jednorazowego uruchomienia: %s", exc)
+            sys.exit(1)
+        return
+
+    interval_seconds = SCHEDULE_HOURS * 3600
+    log.info("Uruchamiam harmonogram: co %d godzin (%d s).", SCHEDULE_HOURS, interval_seconds)
+
+    while True:
+        start = time.time()
+        try:
+            run_once()
+            log.info("Cykl zakończony pomyślnie.")
+        except Exception as exc:
+            log.exception("Błąd w cyklu: %s", exc)
+
+        elapsed = time.time() - start
+        sleep_time = max(60, interval_seconds - elapsed)
+        next_run = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + sleep_time))
+        log.info("Następne uruchomienie za %.0f s (około %s).", sleep_time, next_run)
+
+        try:
+            time.sleep(sleep_time)
+        except KeyboardInterrupt:
+            log.info("Przerwano przez użytkownika (Ctrl+C).")
+            break
+
 
 if __name__ == "__main__":
     main()
