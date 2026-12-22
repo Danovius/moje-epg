@@ -2,7 +2,7 @@ name: Aktualizacja EPG dla Sparkle TV
 
 on:
   schedule:
-    - cron: '30 1,9,17 * * *'
+    - cron: '30 0,8,16 * * *'
   workflow_dispatch:
 
 permissions:
