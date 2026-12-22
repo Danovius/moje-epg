@@ -15,7 +15,6 @@ EPG_URL = os.environ.get("EPG_URL", "https://epg.ovh/pltv.gz")
 OUTPUT_SPARKLE = os.environ.get("OUTPUT_SPARKLE", "epg_sparkle.xml.gz")
 OUTPUT_TIVIMATE = os.environ.get("OUTPUT_TIVIMATE", "epg_tivimate.xml.gz")
 
-# Co ile godzin uruchamiać (8 lub 12). Domyślnie 8.
 try:
     SCHEDULE_HOURS = int(os.environ.get("SCHEDULE_HOURS", "8"))
 except ValueError:
@@ -23,12 +22,8 @@ except ValueError:
 if SCHEDULE_HOURS not in (8, 12):
     SCHEDULE_HOURS = 8
 
-# Limit czasu pobierania w sekundach (domyślnie 180 = 3 minuty)
 DOWNLOAD_TIMEOUT = int(os.environ.get("DOWNLOAD_TIMEOUT", "180"))
-
-# Minimalny zasięg EPG w dniach (ostrzeżenie, jeśli mniej)
 MIN_EPG_DAYS = int(os.environ.get("MIN_EPG_DAYS", "2"))
-
 RUN_ONCE = os.environ.get("RUN_ONCE", "").lower() in ("1", "true", "yes")
 
 logging.basicConfig(
@@ -190,11 +185,9 @@ def parse_programme(programme):
 
 
 def parse_xmltv_time(value):
-    """Parsuje datę XMLTV (np. '20261221120000 +0000') do datetime UTC."""
     if not value:
         return None
     value = value.strip()
-    # Format: YYYYMMDDHHMMSS [+/-HHMM]
     m = re.match(r"^(\d{14})", value)
     if not m:
         return None
@@ -206,10 +199,6 @@ def parse_xmltv_time(value):
 
 
 def check_epg_coverage(root_el):
-    """
-    Sprawdza zakres czasowy EPG.
-    Zwraca (min_start, max_start, liczba_programów).
-    """
     min_start = None
     max_start = None
     count = 0
@@ -231,7 +220,6 @@ def check_epg_coverage(root_el):
 
 
 def log_epg_coverage(root_el):
-    """Loguje zakres czasowy EPG i ostrzega, jeśli jest zbyt krótki."""
     min_start, max_start, count = check_epg_coverage(root_el)
 
     if count == 0:
@@ -269,7 +257,6 @@ def log_epg_coverage(root_el):
 
 
 def save_gz(root_el, filename):
-    """Atomowy zapis gzip – najpierw do pliku tymczasowego."""
     buf = io.BytesIO()
     tree = ET.ElementTree(root_el)
     tree.write(buf, encoding="utf-8", xml_declaration=True)
@@ -283,33 +270,39 @@ def save_gz(root_el, filename):
 
 
 def run_once():
-    """Jedno pełne pobranie i przetworzenie EPG."""
-    log.info("Pobieranie EPG z %s...", EPG_URL)
-    req = urllib.request.Request(
-        EPG_URL,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "*/*",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as response:
-        total = int(response.headers.get("Content-Length", 0) or 0)
-        log.info("Rozpoczęto pobieranie (%s B)...", total or "?")
-        chunks = []
-        downloaded = 0
-        while True:
-            chunk = response.read(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            downloaded += len(chunk)
-            if total:
-                pct = downloaded * 100 // total
-                log.info("Pobrano %d/%d B (%d%%)", downloaded, total, pct)
-            else:
-                log.info("Pobrano %d B...", downloaded)
-        raw_data = b"".join(chunks)
-    log.info("Pobrano %d B.", len(raw_data))
+    if EPG_URL.startswith("file://"):
+        local_path = EPG_URL[len("file://"):]
+        log.info("Wczytywanie lokalnego pliku %s...", local_path)
+        with open(local_path, "rb") as f_in:
+            raw_data = f_in.read()
+        log.info("Wczytano %d B.", len(raw_data))
+    else:
+        log.info("Pobieranie EPG z %s...", EPG_URL)
+        req = urllib.request.Request(
+            EPG_URL,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "*/*",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as response:
+            total = int(response.headers.get("Content-Length", 0) or 0)
+            log.info("Rozpoczęto pobieranie (%s B)...", total or "?")
+            chunks = []
+            downloaded = 0
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                downloaded += len(chunk)
+                if total:
+                    pct = downloaded * 100 // total
+                    log.info("Pobrano %d/%d B (%d%%)", downloaded, total, pct)
+                else:
+                    log.info("Pobrano %d B...", downloaded)
+            raw_data = b"".join(chunks)
+        log.info("Pobrano %d B.", len(raw_data))
 
     xml_data = gzip.decompress(raw_data) if raw_data[:2] == b"\x1f\x8b" else raw_data
     xml_data = sanitize_xml(xml_data)
@@ -320,9 +313,7 @@ def run_once():
     log.info("Przetwarzanie XML...")
     root_sparkle = ET.fromstring(xml_data)
 
-    # --- Sprawdzenie zakresu czasowego EPG ---
     log_epg_coverage(root_sparkle)
-    # ----------------------------------------
 
     updated_count = 0
 
