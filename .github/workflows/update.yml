@@ -2,7 +2,7 @@ name: Aktualizacja EPG dla Sparkle TV
 
 on:
   schedule:
-    - cron: '30 3,11,19 * * *'
+    - cron: '30 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,11 +23,14 @@ jobs:
       - name: Instalacja bibliotek
         run: pip install lxml
 
+      - name: Pobranie EPG przez curl
+        run: curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o pltv.gz https://epg.ovh/pltv.gz
+
       - name: Konwersja EPG
         run: python convert_epg.py
         env:
           RUN_ONCE: "1"
-          MIN_EPG_DAYS: "3"
+          EPG_URL: "file://${{ github.workspace }}/pltv.gz"
 
       - name: Zapisanie nowego pliku w repozytorium
         run: |
@@ -36,4 +39,3 @@ jobs:
           git add epg_sparkle.xml.gz epg_tivimate.xml.gz
           git commit -m "Automatyczna aktualizacja EPG" || exit 0
           git push
-          
