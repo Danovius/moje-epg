@@ -24,7 +24,7 @@ jobs:
         run: pip install lxml
 
       - name: Sprawdzenie daty aktualizacji pltv.gz
-        run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified
+        run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified || true
         
       - name: Pobranie EPG przez curl
         run: curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o pltv.gz https://epg.ovh/pltv.gz
