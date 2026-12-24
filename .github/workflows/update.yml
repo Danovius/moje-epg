@@ -2,7 +2,7 @@ name: Aktualizacja EPG dla Sparkle TV
 
 on:
   schedule:
-    - cron: '30 0,8,16 * * *'
+    - cron: '30 1,9,17 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,11 +23,34 @@ jobs:
       - name: Instalacja bibliotek
         run: pip install lxml
 
+      - name: Pobranie EPG przez curl (z retry)
+        run: |
+          set -e
+          rm -f pltv.gz
+          for i in 1 2 3 4 5; do
+            echo "Próba $i z 5..."
+            if curl -fL --connect-timeout 30 \
+              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
+              -H "Accept: */*" \
+              -o pltv.gz https://epg.ovh/pltv.gz; then
+              if [ -s pltv.gz ]; then
+                echo "Pobrano pltv.gz za próbą $i ($(stat -c%s pltv.gz) B)"
+                break
+              else
+                echo "Plik pusty, ponawiam..."
+              fi
+            else
+              echo "Próba $i nie powiodła się, czekam 30 s..."
+            fi
+            sleep 30
+          done
+          if [ ! -s pltv.gz ]; then
+            echo "ERROR: Nie udało się pobrać pltv.gz po 5 próbach."
+            exit 1
+          fi
+
       - name: Sprawdzenie daty aktualizacji pltv.gz
-        run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified || true
-        
-      - name: Pobranie EPG przez curl
-        run: curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o pltv.gz https://epg.ovh/pltv.gz
+        run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified || echo "Brak Last-Modified"
 
       - name: Konwersja EPG
         run: python convert_epg.py
