@@ -2,7 +2,7 @@ name: Aktualizacja EPG dla Sparkle TV
 
 on:
   schedule:
-    - cron: '0 0,4,8,12,16,20 * * *'
+    - cron: '0 1,8,12,19,20 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,31 +23,43 @@ jobs:
       - name: Instalacja bibliotek
         run: pip install lxml
 
-      - name: Pobranie EPG przez curl (z retry)
+      - name: Pobranie EPG pltv przez curl
         run: |
           set -e
           rm -f pltv.gz
           for i in 1 2 3 4 5; do
-            echo "Próba $i z 5..."
+            echo "PLTV próba $i z 5..."
             if curl -fL --connect-timeout 30 \
               -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
               -H "Accept: */*" \
               -o pltv.gz https://epg.ovh/pltv.gz; then
               if [ -s pltv.gz ]; then
-                echo "Pobrano pltv.gz za próbą $i ($(stat -c%s pltv.gz) B)"
+                echo "Pobrano pltv.gz ($(stat -c%s pltv.gz) B)"
                 break
-              else
-                echo "Plik pusty, ponawiam..."
               fi
-            else
-              echo "Próba $i nie powiodła się, czekam 30 s..."
             fi
             sleep 30
           done
-          if [ ! -s pltv.gz ]; then
-            echo "ERROR: Nie udało się pobrać pltv.gz po 5 próbach."
-            exit 1
-          fi
+          test -s pltv.gz
+
+      - name: Pobranie EPG plar przez curl
+        run: |
+          set -e
+          rm -f plar.gz
+          for i in 1 2 3 4 5; do
+            echo "PLAR próba $i z 5..."
+            if curl -fL --connect-timeout 30 \
+              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
+              -H "Accept: */*" \
+              -o plar.gz https://epg.ovh/plar.gz; then
+              if [ -s plar.gz ]; then
+                echo "Pobrano plar.gz ($(stat -c%s plar.gz) B)"
+                break
+              fi
+            fi
+            sleep 30
+          done
+          test -s plar.gz
 
       - name: Sprawdzenie daty aktualizacji pltv.gz
         run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified || echo "Brak Last-Modified"
@@ -56,7 +68,8 @@ jobs:
         run: python convert_epg.py
         env:
           RUN_ONCE: "1"
-          EPG_URL: "file://${{ github.workspace }}/pltv.gz"
+          EPG_URL_PLTV: "file://${{ github.workspace }}/pltv.gz"
+          EPG_URL_PLAR: "file://${{ github.workspace }}/plar.gz"
 
       - name: Zapisanie nowego pliku w repozytorium
         run: |
