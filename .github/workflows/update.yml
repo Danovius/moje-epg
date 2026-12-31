@@ -62,7 +62,10 @@ jobs:
           test -s plar.gz
 
       - name: Sprawdzenie daty aktualizacji pltv.gz
-        run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified || echo "Brak Last-Modified"
+        run: curl -sI https://epg.ovh/pltv.gz | grep -i last-modified || echo "Brak Last-Modified dla pltv.gz"
+
+      - name: Sprawdzenie daty aktualizacji plar.gz
+        run: curl -sI https://epg.ovh/plar.gz | grep -i last-modified || echo "Brak Last-Modified dla plar.gz"
 
       - name: Konwersja EPG
         run: python convert_epg.py
